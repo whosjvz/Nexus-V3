@@ -241,6 +241,23 @@ def _report_host_auth_failure(host_id):
         pass
 
 
+def _token_really_dead(token):
+    """Confirm a gateway 4004 with REST before blacklisting a hosted token.
+
+    A gateway close can be transient (network/proxy/rate limit). Only a 401
+    from /users/@me means Discord actually revoked the token; anything else
+    must be retried by the supervisor instead of being marked token_rejected.
+    """
+    try:
+        import asyncio
+        from core import api as _api
+
+        status, _body = asyncio.run(_api.request("GET", "/users/@me", token))
+        return status == 401
+    except Exception:
+        return False
+
+
 def main():
     store._ensure_data()
     root = str(store.ROOT)
@@ -289,8 +306,14 @@ def main():
         raise SystemExit(_GW_4004_HINT)
     except discord.ConnectionClosed as exc:
         if getattr(exc, "code", None) == 4004:
-            _report_host_auth_failure(_cli_args.host_id)
-            raise SystemExit(_GW_4004_HINT)
+            if _token_really_dead(token):
+                _report_host_auth_failure(_cli_args.host_id)
+                raise SystemExit(_GW_4004_HINT)
+            print(
+                "[!] Gateway closed with 4004 but the token still answers REST; "
+                "treating as a transient disconnect, supervisor will retry."
+            )
+            raise SystemExit(1)
         raise
 
 

@@ -206,21 +206,61 @@ class Developer(commands.Cog):
                 ui.note(f"{len(entries)} hosted · {running} online · host <token> to add"),
             )
             return
-        if not await api.validate_token(token):
-            await ui.send(ctx, ui.err("invalid token"))
-            return
+        token = token.strip()
         me = await api.get_me(token)
+        if not me or not me.get("id"):
+            await ui.send(ctx, ui.err("invalid token — Discord rejected it (401)"))
+            return
+        host_id = str(me["id"])
         entries = store.load_json(hosting.HOSTED_PATH, [])
-        if any(str(e.get("id")) == str(me["id"]) for e in entries):
-            await ui.send(ctx, ui.warn("already hosted — use unhost then host again"))
+        existing = next((e for e in entries if str(e.get("id")) == host_id), None)
+        if existing is not None and hosting.is_alive(existing):
+            await ui.send(ctx, ui.warn("already hosted and running — use unhost first"))
             return
         entry = {
-            "id": str(me["id"]),
+            "id": host_id,
             "username": me.get("username"),
             "token": token,
+            "restart_times": [],
         }
-        hosting.add_and_start(entry)
-        await ui.send(ctx, ui.ok(f"hosted {me.get('username')} · bot started"))
+        if existing is not None:
+            # Dead/rejected entry: replace the stored token and start fresh
+            # instead of forcing the user through unhost + host.
+            existing.clear()
+            existing.update(entry)
+            hosting.clear_status(existing)
+            hosting.start_entry(existing)
+            store.save_json(hosting.HOSTED_PATH, entries)
+        else:
+            hosting.add_and_start(entry)
+
+        # Give the child a moment to connect; report a real failure instead
+        # of claiming "bot started" for a process that died on launch.
+        await asyncio.sleep(2.5)
+        if hosting.is_alive(entry):
+            await ui.send(ctx, ui.ok(f"hosted {me.get('username')} · bot started"))
+            return
+        if hosting.token_rejected(entry):
+            # Discord killed the session on connect and the token is dead;
+            # drop the entry so the next !host with a fresh token just works.
+            hosting.clear_status(entry)
+            hosting.remove_and_stop(host_id)
+            await ui.send(
+                ctx,
+                ui.err(
+                    f"Discord rejected {me.get('username')}'s token on connect "
+                    f"(4004/401) — use a fresh token"
+                ),
+            )
+            return
+        tail = hosting.last_log_line(host_id)
+        await ui.send(
+            ctx,
+            ui.err(
+                f"{me.get('username')} started but exited — supervisor will retry"
+                + (f"\nlast log: {tail}" if tail else "")
+            ),
+        )
 
     @commands.command(name="unhost", aliases=["uh"], description="Stop and remove a hosted account")
     async def unhost(self, ctx, target: str):

@@ -23,15 +23,21 @@ _UA = (
 )
 
 _lock = None
+_lock_loop = None
 _fingerprint = ""
 _cookies = ""
 _fetched_at = 0.0
 
 
 def _get_lock():
-    global _lock
-    if _lock is None:
+    """Loop-aware lock: a preflight asyncio.run() must not poison the lock used
+    by the bot's own long-lived event loop (RuntimeError: bound to a different
+    event loop)."""
+    global _lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _lock is None or _lock_loop is not loop:
         _lock = asyncio.Lock()
+        _lock_loop = loop
     return _lock
 
 
@@ -101,10 +107,12 @@ def _live_impersonate():
 
 def reset():
     """Drop the cached fingerprint/cookies (used on session profile switch)."""
-    global _fingerprint, _cookies, _fetched_at
+    global _fingerprint, _cookies, _fetched_at, _lock, _lock_loop
     _fingerprint = ""
     _cookies = ""
     _fetched_at = 0.0
+    _lock = None
+    _lock_loop = None
 
 
 def _fetch_headers(include_encoding: bool = True):

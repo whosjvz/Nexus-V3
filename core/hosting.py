@@ -117,6 +117,7 @@ def spawn(host_id: str, token: str) -> int:
     env = os.environ.copy()
     env["token"] = token
     env["HOSTED_CHILD"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
     args = [sys.executable, "bot.py", "--host-id", str(host_id)]
     
     log_dir = Path(store.ROOT) / "data" / "host_logs"
@@ -174,10 +175,28 @@ def stop(entry: dict):
 
 def start_entry(entry: dict) -> int:
     clear_status(entry)
+    entry.pop("last_error", None)
     pid = spawn(str(entry["id"]), entry["token"])
     entry["pid"] = pid
     entry["last_start"] = time.time()
     return pid
+
+
+def log_path(host_id) -> Path:
+    return Path(store.ROOT) / "data" / "host_logs" / f"{host_id}.log"
+
+
+def last_log_line(host_id) -> str:
+    """Last non-empty line of a hosted child's log, for failure replies."""
+    try:
+        text = log_path(host_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line:
+            return line[:200]
+    return ""
 
 
 # Entries already reported this process, so a skipping supervisor stays quiet.
